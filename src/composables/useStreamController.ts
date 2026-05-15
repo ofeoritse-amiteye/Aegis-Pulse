@@ -1,18 +1,51 @@
 import { onMounted, onUnmounted } from 'vue'
 import { parseTickPayload } from '../services/schemas'
+import { BinanceMarketStream } from '../services/binanceMarketStream'
 import { StreamSimulator } from '../services/streamSimulator'
 import {
   getPublicSyncedTime,
   getPublicTimeResyncIntervalMs,
   syncPublicTime,
 } from '../services/timeSync'
+import type { StreamEnvelope } from '../types'
 import type { ValidatedTickPayload } from '../types'
 import { useDashboardStore } from '../stores/dashboard'
+
+type StreamTransport = {
+  start: () => void | Promise<void>
+  stop: () => void
+}
+
+const useMockStream = import.meta.env.VITE_DATA_SOURCE === 'mock'
+
+function createTransport(
+  onEnvelope: (envelope: StreamEnvelope) => void,
+  onStatus: (status: { connected: boolean; attempt: number; lastError?: string }) => void,
+  getPaused: () => boolean,
+): StreamTransport {
+  if (useMockStream) {
+    return new StreamSimulator(
+      onEnvelope,
+      onStatus,
+      {
+        getPaused,
+        getDropRate: () => 0.03,
+        getNow: getPublicSyncedTime,
+      },
+      7,
+    )
+  }
+
+  return new BinanceMarketStream(onEnvelope, onStatus, {
+    getPaused,
+    getNow: getPublicSyncedTime,
+  })
+}
 
 export function useStreamController() {
   const store = useDashboardStore()
 
-  let simulator: StreamSimulator | null = null
+  let transport: StreamTransport | null = null
   let cancelled = false
   let resyncId: number | undefined
   let frameId: number | undefined
@@ -29,24 +62,28 @@ export function useStreamController() {
     frameId = window.requestAnimationFrame(flushTicks)
   }
 
+  function handleEnvelope(envelope: StreamEnvelope) {
+    if (envelope.type === 'heartbeat' || envelope.type === 'snapshot') {
+      return
+    }
+    const parsed = parseTickPayload(envelope.payload)
+    if (!parsed.success) {
+      store.recordMalformed()
+      return
+    }
+    pendingTicks.push(parsed.data)
+    scheduleFlush()
+  }
+
   onMounted(() => {
     void (async () => {
       await syncPublicTime()
       if (cancelled) return
 
-      simulator = new StreamSimulator(
-        (envelope) => {
-          if (envelope.type === 'heartbeat' || envelope.type === 'snapshot') {
-            return
-          }
-          const parsed = parseTickPayload(envelope.payload)
-          if (!parsed.success) {
-            store.recordMalformed()
-            return
-          }
-          pendingTicks.push(parsed.data)
-          scheduleFlush()
-        },
+      store.setDataSource(useMockStream ? 'mock' : 'binance')
+
+      transport = createTransport(
+        handleEnvelope,
         ({ connected, attempt, lastError }) => {
           if (connected) {
             store.setConnection('open', { attempt: 0, lastError: undefined })
@@ -62,16 +99,11 @@ export function useStreamController() {
           }
           store.setConnection('connecting', { attempt: 0, lastError: undefined })
         },
-        {
-          getPaused: () => store.streamPaused,
-          getDropRate: () => 0.03,
-          getNow: getPublicSyncedTime,
-        },
-        7,
+        () => store.streamPaused,
       )
 
       store.setConnection('connecting', { attempt: 0 })
-      simulator.start()
+      await transport.start()
     })()
 
     resyncId = window.setInterval(() => {
@@ -87,8 +119,8 @@ export function useStreamController() {
     if (resyncId) {
       window.clearInterval(resyncId)
     }
-    simulator?.stop()
-    simulator = null
+    transport?.stop()
+    transport = null
     store.setConnection('closed', { attempt: 0, lastError: undefined })
   })
 }

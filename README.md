@@ -1,10 +1,10 @@
 # Aegis Pulse
 
-A production-style real-time data visualization platform built with Vue 3, TypeScript, Vite, Pinia, ECharts, and Zod. It simulates a resilient streaming transport and renders a modern monitoring surface that can stand in for trading, DevOps, cybersecurity, IoT, or logistics telemetry.
+A production-style real-time data visualization platform built with Vue 3, TypeScript, Vite, Pinia, ECharts, and Zod. By default it streams **live BTC/USDT market data** from the public [Binance API](https://binance-docs.github.io/apidocs/spot/en/) (REST bootstrap + WebSocket, no API key). An optional mock simulator is available for offline demos.
 
 ## Highlights
 
-- Real-time streaming simulation with reconnect backoff, heartbeat frames, dropped packets, and malformed payload testing
+- Live Binance public feed (1m klines + trades) with reconnect backoff; optional mock simulator via `VITE_DATA_SOURCE=mock`
 - Smooth live charts for line, area, bar, candlestick, heatmap, and radar views
 - Live KPI cards, searchable activity feed, dataset toggles, pause and resume, and time-range switching
 - Defensive payload validation and sanitization before any frame reaches UI state
@@ -32,7 +32,7 @@ npm run lint
 
 ### Core flow
 
-`StreamSimulator -> parseStreamMessage -> parseTickPayload -> useStreamController -> Pinia store -> computed slices -> Vue components -> ECharts panels`
+`BinanceMarketStream (or StreamSimulator) -> parseTickPayload -> useStreamController -> Pinia store -> computed slices -> Vue components -> ECharts panels`
 
 ### Folder structure
 

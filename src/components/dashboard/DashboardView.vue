@@ -18,8 +18,16 @@ import ActivityFeed from '../feed/ActivityFeed.vue'
 useStreamController()
 
 const store = useDashboardStore()
-const { candles, datasetVisibility, heatmap, mainChart, radarPoint, theme, windowedSeries } =
-  storeToRefs(store)
+const {
+  candles,
+  datasetVisibility,
+  heatmap,
+  mainChart,
+  radarPoint,
+  streamSourceLabel,
+  theme,
+  windowedSeries,
+} = storeToRefs(store)
 
 const pointCount = computed(() => windowedSeries.value.length)
 </script>
@@ -35,7 +43,7 @@ const pointCount = computed(() => windowedSeries.value.length)
         class="dashboard-grid__span-2 panel-card--chart"
         eyebrow="Primary visualization"
         title="Composite telemetry surface"
-        subtitle="Line, area, or bar — crosshair inspection. Controls below tune projection and series."
+        :subtitle="`${streamSourceLabel} · 1m klines mapped to telemetry. Controls tune projection and series.`"
       >
         <template #header-center>
           <WindowSegmentControl />

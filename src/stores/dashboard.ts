@@ -53,37 +53,72 @@ function randomId() {
   return `${getPublicSyncedTime().toString(36)}-${Math.random().toString(36).slice(2, 9)}`
 }
 
-function nextActivityItem(point: MetricPoint): ActivityItem {
+function nextActivityItem(
+  point: MetricPoint,
+  dataSource: 'mock' | 'binance',
+): ActivityItem {
   const severity = severityFromMetrics(point)
-  const templates: Record<Severity, string[]> = {
-    info: [
-      'Route optimizer refreshed edge dispatch windows',
-      'Canary cohort widened into the next availability zone',
-      'Telemetry broker completed a clean shard rebalance',
-    ],
-    warn: [
-      'Autoscale queue depth is trending above the comfort band',
-      'Replication lag surfaced on a warm standby slice',
-      'Cold start pressure crossed the soft SLO guardrail',
-    ],
-    error: [
-      'Payment mesh circuit is operating in half-open mode',
-      'Consumer lag spiked on the audit topic',
-      'Primary cache stampede signature was detected',
-    ],
-    critical: [
-      'Failover sequence started after control-plane partitioning',
-      'Ingress scrubber raised a distributed flood alert',
-      'Data-plane divergence passed the isolation threshold',
-    ],
-  }
+  const templates: Record<Severity, string[]> =
+    dataSource === 'binance'
+      ? {
+          info: [
+            'BTC/USDT 1m candle within expected volatility band',
+            'Spot trade flow normalized on Binance public stream',
+            'Quote volume steady versus 24h baseline',
+          ],
+          warn: [
+            'Intra-candle range widening on BTC/USDT',
+            'Trade burst density elevated on public feed',
+            '24h change drift approaching watch threshold',
+          ],
+          error: [
+            'Candle body divergence exceeded soft band',
+            'Short-term trade lag spike on ingest path',
+            'Volume pressure diverging from 24h average',
+          ],
+          critical: [
+            'Volatility envelope breach on live BTC/USDT kline',
+            'Trade cadence surge on public market stream',
+            '24h move beyond critical monitoring threshold',
+          ],
+        }
+      : {
+          info: [
+            'Route optimizer refreshed edge dispatch windows',
+            'Canary cohort widened into the next availability zone',
+            'Telemetry broker completed a clean shard rebalance',
+          ],
+          warn: [
+            'Autoscale queue depth is trending above the comfort band',
+            'Replication lag surfaced on a warm standby slice',
+            'Cold start pressure crossed the soft SLO guardrail',
+          ],
+          error: [
+            'Payment mesh circuit is operating in half-open mode',
+            'Consumer lag spiked on the audit topic',
+            'Primary cache stampede signature was detected',
+          ],
+          critical: [
+            'Failover sequence started after control-plane partitioning',
+            'Ingress scrubber raised a distributed flood alert',
+            'Data-plane divergence passed the isolation threshold',
+          ],
+        }
 
-  const sourceBySeverity: Record<Severity, string> = {
-    info: 'mesh-control',
-    warn: 'autoscale',
-    error: 'payments',
-    critical: 'sec-orchestrator',
-  }
+  const sourceBySeverity: Record<Severity, string> =
+    dataSource === 'binance'
+      ? {
+          info: 'binance:btcusdt',
+          warn: 'binance:flow',
+          error: 'binance:volatility',
+          critical: 'binance:alert',
+        }
+      : {
+          info: 'mesh-control',
+          warn: 'autoscale',
+          error: 'payments',
+          critical: 'sec-orchestrator',
+        }
 
   const candidates = templates[severity]
   const message = candidates[Math.floor(Math.random() * candidates.length)] ?? candidates[0]
@@ -146,6 +181,7 @@ export const useDashboardStore = defineStore('dashboard', () => {
   const streamMeta = ref<StreamMeta>({ attempt: 0 })
   const lastTickAt = ref<number | null>(null)
   const malformedCount = ref(0)
+  const dataSource = ref<'mock' | 'binance'>('binance')
   const kpis = ref({
     p99Latency: 0,
     rps: 0,
@@ -162,9 +198,15 @@ export const useDashboardStore = defineStore('dashboard', () => {
   const liveState = computed(
     () => connection.value === 'open' && !streamPaused.value && lastTickAt.value !== null,
   )
+  const streamSourceLabel = computed(() =>
+    dataSource.value === 'binance' ? 'Binance · BTC/USDT' : 'Synthetic simulator',
+  )
+
   const connectionLabel = computed(() => {
     if (streamPaused.value) return 'Paused'
-    if (connection.value === 'open') return 'Live'
+    if (connection.value === 'open') {
+      return dataSource.value === 'binance' ? 'Live · Binance' : 'Live'
+    }
     if (connection.value === 'reconnecting') {
       return `Reconnect #${streamMeta.value.attempt}`
     }
@@ -227,6 +269,21 @@ export const useDashboardStore = defineStore('dashboard', () => {
     malformedCount.value += 1
   }
 
+  function setDataSource(next: 'mock' | 'binance') {
+    dataSource.value = next
+  }
+
+  function upsertPoint<T extends { t: number }>(list: T[], point: T, max: number) {
+    const last = list.at(-1)
+    if (last && last.t === point.t) {
+      const next = list.slice()
+      next[next.length - 1] = point
+      return next
+    }
+    const next = [...list, point]
+    return next.length > max ? next.slice(next.length - max) : next
+  }
+
   function ingestValidatedTicks(payloads: ValidatedTickPayload[]) {
     if (!payloads.length) return
 
@@ -237,20 +294,17 @@ export const useDashboardStore = defineStore('dashboard', () => {
     let newestTick: MetricPoint | null = null
 
     for (const payload of payloads) {
-      nextSeries.push(payload.metrics)
-      if (nextSeries.length > MAX_SERIES) {
-        nextSeries = nextSeries.slice(nextSeries.length - MAX_SERIES)
+      const sameCandle = nextSeries.at(-1)?.t === payload.metrics.t
+      nextSeries = upsertPoint(nextSeries, payload.metrics, MAX_SERIES)
+      nextCandles = upsertPoint(nextCandles, payload.candle, MAX_CANDLES)
+
+      if (!sameCandle) {
+        nextActivity = [
+          nextActivityItem(payload.metrics, dataSource.value),
+          ...nextActivity,
+        ].slice(0, MAX_ACTIVITY)
       }
 
-      nextCandles.push(payload.candle)
-      if (nextCandles.length > MAX_CANDLES) {
-        nextCandles = nextCandles.slice(nextCandles.length - MAX_CANDLES)
-      }
-
-      nextActivity = [nextActivityItem(payload.metrics), ...nextActivity].slice(
-        0,
-        MAX_ACTIVITY,
-      )
       nextHeatmap = payload.heatmap
       newestTick = payload.metrics
     }
@@ -270,6 +324,7 @@ export const useDashboardStore = defineStore('dashboard', () => {
     candles,
     connection,
     connectionLabel,
+    dataSource,
     datasetVisibility,
     heatmap,
     ingestValidatedTicks,
@@ -285,10 +340,12 @@ export const useDashboardStore = defineStore('dashboard', () => {
     setActivitySearch,
     setActivitySeverity,
     setConnection,
+    setDataSource,
     setMainChart,
     setTheme,
     setTimeRange,
     streamMeta,
+    streamSourceLabel,
     streamPaused,
     theme,
     timeRange,
